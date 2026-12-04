@@ -20,6 +20,12 @@ jobs:
         run: |
           docker build -t vote-app:pr-${{ github.run_id }} -f ./vote/Dockerfile ./vote
 
+      - name: Record environment and commit metadata
+        run: |
+          echo "Tested Commit: $(git rev-parse HEAD)"
+          docker --version
+          curl --version | head -n 1
+
       - name: Run container and verify HTTP 200 on base path
         run: |
           CONTAINER_NAME="vote-smoke-${{ github.run_id }}"
