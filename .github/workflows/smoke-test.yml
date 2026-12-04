@@ -1,0 +1,77 @@
+name: Smoke Test
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test:
+    name: Build and Smoke-Test The Docker Image
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build -t vote-app:pr-${{ github.run_id }} -f ./vote/Dockerfile ./vote
+
+      - name: Record environment and commit metadata
+        run: |
+          echo "Tested Commit: $(git rev-parse HEAD)"
+          docker --version
+          curl --version | head -n 1
+
+      - name: Run container and verify HTTP 200 on base path
+        run: |
+          CONTAINER_NAME="vote-smoke-${{ github.run_id }}"
+          HOST_PORT=3000
+
+          # Ensure container logs are printed on failure and container is always cleaned up
+          cleanup() {
+            EXIT_CODE=$?
+            if [ $EXIT_CODE -ne 0 ]; then
+              echo "::group::Container Logs (Diagnostics)"
+              docker logs "$CONTAINER_NAME" || true
+              echo "::endgroup::"
+              echo "::group::Container State"
+              docker inspect "$CONTAINER_NAME" || true
+              echo "::endgroup::"
+            fi
+            echo "Cleaning up container..."
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            exit $EXIT_CODE
+          }
+          trap cleanup EXIT
+
+          echo "Starting container $CONTAINER_NAME..."
+          docker run -d --name "$CONTAINER_NAME" -p "${HOST_PORT}:80" "vote-app:pr-${{ github.run_id }}"
+
+          echo "Waiting for application to serve HTTP 200 on http://localhost:${HOST_PORT}/ ..."
+          MAX_ATTEMPTS=30
+          SLEEP_SECONDS=1
+
+          for i in $(seq 1 $MAX_ATTEMPTS); do
+            # Fail fast if the container crashed/exited unexpectedly
+            if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null)" != "true" ]; then
+              echo "ERROR: Container stopped running unexpectedly!"
+              exit 1
+            fi
+
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 2 "http://localhost:${HOST_PORT}/" || echo "000")
+
+            if [ "$HTTP_STATUS" = "200" ]; then
+              echo "SUCCESS: Received HTTP 200 from / on attempt $i."
+              exit 0
+            fi
+
+            echo "Attempt $i/$MAX_ATTEMPTS: Received status $HTTP_STATUS. Retrying in ${SLEEP_SECONDS}s..."
+            sleep $SLEEP_SECONDS
+          done
+
+          echo "ERROR: Timed out after ${MAX_ATTEMPTS}s waiting for HTTP 200 (last status: $HTTP_STATUS)."
+          exit 1
